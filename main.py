@@ -124,39 +124,41 @@ class TailscaleExtension(Extension):
         return self._after_cli(query, error, expect_online=True)
 
     def render_account_picker(self, query: str | None):
-        return RenderResultListAction(
-            [
+        accounts = self.list_accounts()
+        if not switch_targets(accounts):
+            return self.render(query)
+
+        items = []
+        for acc in accounts:
+            if acc["selected"]:
+                name = f"✓ {account_label(acc)}"
+                description = f"{acc['tailnet']} · current"
+                data = {"action": "back", "query": query}
+            else:
+                name = account_label(acc)
+                description = acc["tailnet"]
+                data = {"action": "switch", "id": acc["id"], "query": query}
+            items.append(
                 ExtensionResultItem(
                     icon="images/tailscale.png",
-                    name=account_label(acc),
-                    description=acc["tailnet"],
-                    on_enter=ExtensionCustomAction(
-                        {"action": "switch", "id": acc["id"], "query": query}, True
-                    ),
+                    name=name,
+                    description=description,
+                    on_enter=ExtensionCustomAction(data, True),
                 )
-                for acc in switch_targets(self.list_accounts())
-            ]
-        )
+            )
+        return RenderResultListAction(items)
 
     def _account_item(self, query: str | None) -> ExtensionResultItem | None:
         accounts = self.list_accounts()
         current = selected_account(accounts)
-        targets = switch_targets(accounts)
-        if current is None or not targets:
+        if current is None or not switch_targets(accounts):
             return None
-
-        if len(targets) == 1:
-            description = f"{current['tailnet']} · Enter to switch to {account_label(targets[0])}"
-            data = {"action": "switch", "id": targets[0]["id"], "query": query}
-        else:
-            description = f"{current['tailnet']} · Enter to choose account"
-            data = {"action": "pick_account", "query": query}
 
         return ExtensionResultItem(
             icon="images/tailscale.png",
             name=f"Account: {account_label(current)}",
-            description=description,
-            on_enter=ExtensionCustomAction(data, True),
+            description=f"{current['tailnet']} · Enter to choose account",
+            on_enter=ExtensionCustomAction({"action": "pick_account", "query": query}, True),
             keyword="account",
         )
 
@@ -243,6 +245,8 @@ class ItemEnterEventListener(EventListener):
             return self.extension.handle_switch_action(data["id"], data.get("query"))
         if action == "pick_account":
             return self.extension.render_account_picker(data.get("query"))
+        if action == "back":
+            return self.extension.render(data.get("query"))
 
         return DoNothingAction()
 

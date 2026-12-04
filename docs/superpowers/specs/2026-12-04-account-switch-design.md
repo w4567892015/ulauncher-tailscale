@@ -4,7 +4,7 @@
 The user switches between a work and a personal Tailscale account (two tailnets) and wants to do it from ULauncher instead of a terminal. Being able to see which tailnet is active is part of the value.
 
 ## Goals
-- Add an "Account" row to the `ts` results that shows the current account. Pressing Enter switches to the other account.
+- Add an "Account" row to the `ts` results that shows the current account. Pressing Enter opens a list of accounts to pick from.
 - After a switch, the node list reflects the new tailnet right away.
 - When `switch`, `up` or `down` fails, show the error instead of swallowing it.
 
@@ -21,11 +21,12 @@ The user switches between a work and a personal Tailscale account (two tailnets)
 - **Data:** `tailscale switch --list --json` returns `[{id, nickname, tailnet, account, selected}]`. It is fetched and cached together with the nodes (same 10 s cache).
 - **Row** (order: Status, Account, nodes):
   - name: `Account: <label>`, where label = `nickname`, falling back to `account`
-  - description: `<tailnet> · Enter to switch to <other label>`
+  - description: `<tailnet> · Enter to choose account`
   - fuzzy keyword: `account`
-- **Enter:**
-  - exactly 2 accounts → `tailscale switch <other id>`
-  - more than 2 → render a list of the non-selected accounts; Enter on one switches to it
+- **Enter:** always renders a picker listing every account. *(Changed 2026-12-04 at the user's request; it used to switch directly when there were exactly 2.)*
+  - current account: `✓ <label>`, description `<tailnet> · current`; Enter goes back to the main list
+  - other accounts: `<label>`, description `<tailnet>`; Enter runs `tailscale switch <id>`
+  - with no other accounts, the picker falls back to the main list
 - **After a switch:** invalidate the node/account cache, re-check online state, re-render with the same query.
 - **Hidden when:** only one account is logged in, or `switch --list` fails (e.g. an older Tailscale without the command). *(Builder's call: no point spending a slot on it otherwise.)*
 - **Errors:** if `switch`/`up`/`down` exits non-zero, render a single error row with the command's stderr. When the error is about permissions, the row also suggests `sudo tailscale set --operator=$USER`. This applies to the existing toggle too.
