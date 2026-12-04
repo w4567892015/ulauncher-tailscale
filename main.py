@@ -1,7 +1,6 @@
-import json
 import subprocess
 import time
-from typing import TypedDict, List
+from typing import List
 from ulauncher.api.client.Extension import Extension
 from ulauncher.api.client.EventListener import EventListener
 from ulauncher.api.shared.event import KeywordQueryEvent, ItemEnterEvent
@@ -11,12 +10,16 @@ from ulauncher.api.shared.action.CopyToClipboardAction import CopyToClipboardAct
 from ulauncher.api.shared.action.DoNothingAction import DoNothingAction
 from ulauncher.api.shared.action.ExtensionCustomAction import ExtensionCustomAction
 from fuzzyfinder import fuzzyfinder
-
-
-class TailscaleNode(TypedDict):
-    hostname: str
-    ipv4: str
-    online: bool
+from tailscale_cli import (
+    TailscaleAccount,
+    TailscaleNode,
+    account_label,
+    cli_error_message,
+    parse_accounts,
+    parse_status,
+    selected_account,
+    switch_targets,
+)
 
 
 class TailscaleExtension(Extension):
@@ -25,53 +28,29 @@ class TailscaleExtension(Extension):
         self.subscribe(KeywordQueryEvent, KeywordQueryEventListener(self))
         self.subscribe(ItemEnterEvent, ItemEnterEventListener(self))
         self._cache_nodes: List[TailscaleNode] = []
+        self._cache_accounts: List[TailscaleAccount] = []
         self._cache_timestamp: float = 0
         self._cache_duration: int = 10
         self.online = False
         self.check_online()
 
-    def _list_nodes(self) -> List[TailscaleNode]:
+    def _status_json(self) -> str:
         try:
             result = subprocess.run(
                 ["tailscale", "status", "--json"],
                 capture_output=True,
                 text=True,
                 check=True,
+                timeout=15,
             )
+        except (subprocess.SubprocessError, OSError):
+            return ""
+        return result.stdout
 
-            status = json.loads(result.stdout)
-            nodes: List[TailscaleNode] = []
-
-            def add_node(node):
-                nodes.append(
-                    {
-                        "hostname": node["HostName"],
-                        "ipv4": next(
-                            (ip for ip in node["TailscaleIPs"] if "." in ip), ""
-                        ),
-                        "online": node["Online"],
-                    }
-                )
-
-            # Demo Code
-            # add_node({ "HostName": "laptop", "TailscaleIPs": ["100.102.11.93"], "Online": True })
-            # add_node({ "HostName": "desktop", "TailscaleIPs": ["100.96.204.133"], "Online": True })
-            # add_node({ "HostName": "raspberry-pi", "TailscaleIPs": ["100.79.64.12"], "Online": False })
-            # add_node({ "HostName": "router", "TailscaleIPs": ["100.115.81.24"], "Online": True })
-            # add_node({ "HostName": "nas", "TailscaleIPs": ["100.103.105.243"], "Online": True })
-            # add_node({ "HostName": "cloud-server", "TailscaleIPs": ["100.72.94.105"], "Online": True })
-
-            # Add self node
-            add_node(status["Self"])
-            self.online = status["Self"]["Online"]
-
-            # Add peer nodes
-            for peer in status["Peer"].values():
-                add_node(peer)
-
-            return nodes
-        except (subprocess.CalledProcessError, json.JSONDecodeError, FileNotFoundError):
-            return []
+    def _list_nodes(self) -> List[TailscaleNode]:
+        # Demo data: replace the body with fixed nodes when taking screenshots
+        nodes, self.online = parse_status(self._status_json())
+        return nodes
 
     def list_nodes(self) -> List[TailscaleNode]:
         current_time = time.time()
@@ -82,39 +61,125 @@ class TailscaleExtension(Extension):
 
         # Cache is expired, refresh it
         self._cache_nodes = self._list_nodes()
-        self._cache_timestamp = current_time
+        self._cache_accounts = self._list_accounts()
+        # Don't cache a half-started backend (e.g. right after switch/up): retry next time
+        self._cache_timestamp = current_time if self.online else 0
 
         return self._cache_nodes
 
-    def handle_toggle_action(self, query: str | None):
-        try:
-            if self.online:
-                subprocess.run(["tailscale", "down"], check=True)
-            else:
-                subprocess.run(["tailscale", "up"], check=True)
-        except subprocess.CalledProcessError:
-            pass
-
-        time.sleep(1)
-        self.check_online()
-        return self.render(query)
-
-    def check_online(self):
+    def _list_accounts(self) -> List[TailscaleAccount]:
         try:
             result = subprocess.run(
-                ["tailscale", "status", "--json"],
+                ["tailscale", "switch", "--list", "--json"],
                 capture_output=True,
                 text=True,
                 check=True,
+                timeout=15,
+            )
+        except (subprocess.SubprocessError, OSError):
+            return []
+        return parse_accounts(result.stdout)
+
+    def list_accounts(self) -> List[TailscaleAccount]:
+        self.list_nodes()  # refreshes both caches together
+        return self._cache_accounts
+
+    def invalidate_cache(self) -> None:
+        self._cache_timestamp = 0
+
+    def run_cli(self, args: List[str]) -> str | None:
+        """Run a tailscale command; return None on success, else an error message."""
+        command = " ".join(args)
+        try:
+            result = subprocess.run(args, capture_output=True, text=True, timeout=15)
+        except subprocess.TimeoutExpired:
+            return f"{command} failed: timed out"
+        except OSError as e:
+            return cli_error_message(command, str(e))
+        if result.returncode != 0:
+            return cli_error_message(command, result.stderr)
+        return None
+
+    def _wait_for_online(self, expected: bool, attempts: int = 12, interval: float = 0.25) -> None:
+        """Poll status until online == expected, for at most ~attempts * interval seconds."""
+        for _ in range(attempts):
+            self.check_online()
+            if self.online == expected:
+                return
+            time.sleep(interval)
+
+    def _after_cli(self, query: str | None, error: str | None, expect_online: bool):
+        if error is None:
+            self._wait_for_online(expect_online)
+        self.invalidate_cache()
+        return self.render(query, error)
+
+    def handle_toggle_action(self, query: str | None):
+        going_up = not self.online
+        error = self.run_cli(["tailscale", "up" if going_up else "down"])
+        return self._after_cli(query, error, expect_online=going_up)
+
+    def handle_switch_action(self, account_id: str, query: str | None):
+        error = self.run_cli(["tailscale", "switch", account_id])
+        return self._after_cli(query, error, expect_online=True)
+
+    def render_account_picker(self, query: str | None):
+        return RenderResultListAction(
+            [
+                ExtensionResultItem(
+                    icon="images/tailscale.png",
+                    name=account_label(acc),
+                    description=acc["tailnet"],
+                    on_enter=ExtensionCustomAction(
+                        {"action": "switch", "id": acc["id"], "query": query}, True
+                    ),
+                )
+                for acc in switch_targets(self.list_accounts())
+            ]
+        )
+
+    def _account_item(self, query: str | None) -> ExtensionResultItem | None:
+        accounts = self.list_accounts()
+        current = selected_account(accounts)
+        targets = switch_targets(accounts)
+        if current is None or not targets:
+            return None
+
+        if len(targets) == 1:
+            description = f"{current['tailnet']} · Enter to switch to {account_label(targets[0])}"
+            data = {"action": "switch", "id": targets[0]["id"], "query": query}
+        else:
+            description = f"{current['tailnet']} · Enter to choose account"
+            data = {"action": "pick_account", "query": query}
+
+        return ExtensionResultItem(
+            icon="images/tailscale.png",
+            name=f"Account: {account_label(current)}",
+            description=description,
+            on_enter=ExtensionCustomAction(data, True),
+            keyword="account",
+        )
+
+    def check_online(self) -> None:
+        _, self.online = parse_status(self._status_json())
+
+    def render(self, query: str | None, error: str | None = None):
+        if error:
+            return RenderResultListAction(
+                [
+                    ExtensionResultItem(
+                        icon="images/offline.png",
+                        name="Error",
+                        description=error,
+                        on_enter=DoNothingAction(),
+                    )
+                ]
             )
 
-            status = json.loads(result.stdout)
-            self.online = status["Self"]["Online"]
-        except (subprocess.CalledProcessError, json.JSONDecodeError, FileNotFoundError):
-            return False
-
-    def render(self, query: str | None):
         limit = int(self.preferences.get("limit", "9"))
+
+        nodes = self.list_nodes()
+        account_item = self._account_item(query)
 
         all = [
             ExtensionResultItem(
@@ -126,7 +191,7 @@ class TailscaleExtension(Extension):
                 ),
                 keyword="status",
             )
-        ] + [
+        ] + ([account_item] if account_item else []) + [
             ExtensionResultItem(
                 icon="images/tailscale.png",
                 name=f"{node['hostname']}{'' if node['online'] else ' (offline)'}",
@@ -134,7 +199,7 @@ class TailscaleExtension(Extension):
                 on_enter=CopyToClipboardAction(node["ipv4"]),
                 keyword=node["hostname"],
             )
-            for node in self.list_nodes()
+            for node in nodes
         ]
 
         if not query:
@@ -171,8 +236,13 @@ class ItemEnterEventListener(EventListener):
 
     def on_event(self, event: ItemEnterEvent, _):  # type: ignore
         data = event.get_data()
-        if data and data.get("action") == "toggle":
+        action = data.get("action") if data else None
+        if action == "toggle":
             return self.extension.handle_toggle_action(data.get("query"))
+        if action == "switch":
+            return self.extension.handle_switch_action(data["id"], data.get("query"))
+        if action == "pick_account":
+            return self.extension.render_account_picker(data.get("query"))
 
         return DoNothingAction()
 

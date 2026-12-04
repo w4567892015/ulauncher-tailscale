@@ -144,7 +144,8 @@ def fuzzyfinder(
             suggestions.append((len(best.group(1)), best.start(), accessor(item), item))
 
     if sort_results:
-        results = (z[-1] for z in sorted(suggestions))
+        # Sort on (length, position, text) only: ties must never compare the items themselves
+        results = (z[-1] for z in sorted(suggestions, key=lambda x: x[:3]))
     else:
         results = (z[-1] for z in sorted(suggestions, key=lambda x: x[:2]))
 
