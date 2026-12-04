@@ -29,6 +29,7 @@ class ExtensionFixture:
             main.TailscaleExtension.__init__(self.ext)
         self.ext.preferences = {"limit": "9"}
         self.ext._list_accounts = lambda: []
+        self.ext._dns_status_json = lambda: ""
 
 
 @unittest.skipIf(main is None, "ulauncher not installed")
@@ -62,6 +63,12 @@ def account(id, selected, nickname):
     return {"id": id, "nickname": nickname, "tailnet": f"{nickname}.ts", "account": "a@x", "selected": selected}
 
 
+def content(action):
+    """Rows of a sub-list without its leading "← Back" row."""
+    rows = action.result_list
+    return rows[1:] if rows and rows[0].get_name() == "← Back" else rows
+
+
 def enter_data(item):
     import pickle
 
@@ -91,7 +98,7 @@ class AccountPickerTest(ExtensionFixture, unittest.TestCase):
 
     def test_picker_lists_all_accounts_with_current_marked(self):
         self.accounts(account("w", True, "work"), account("h", False, "home"))
-        items = self.ext.render_account_picker("q").result_list
+        items = content(self.ext.render_account_picker("q"))
         self.assertEqual([i.get_name() for i in items], ["✓ work", "home"])
         self.assertEqual(items[0]._description, "work.ts · current")
         self.assertEqual(enter_data(items[0]), {"action": "back", "query": "q"})
@@ -133,7 +140,7 @@ class DevicesTest(ExtensionFixture, unittest.TestCase):
         raw = json.loads(status(False, ["nas", "pi"]))
         raw["Peer"]["pi"]["Online"] = False
         self.nodes(json.dumps(raw))
-        items = self.ext.render_device_picker(None).result_list
+        items = content(self.ext.render_device_picker(None))
         self.assertEqual([i.get_name() for i in items], ["me (offline)", "nas", "pi (offline)"])
         self.assertEqual(items[1]._description, "100.1.1.1")
         self.assertIsInstance(items[1]._on_enter, main.CopyToClipboardAction)
@@ -165,6 +172,7 @@ class StatusTest(ExtensionFixture, unittest.TestCase):
         rows = self.ext.render(None).result_list
         self.assertEqual([i.get_name() for i in rows], ["Disconnect", "Status", "Devices"])
         self.assertEqual(rows[1]._description, "Running · Enter for details")
+        self.assertEqual(rows[1]._icon, "images/tailscale.png")
         self.assertEqual(enter_data(rows[1]), {"action": "show_status", "query": None})
         self.assertEqual(rows[0]._description, "Turn Tailscale off")
         self.assertEqual(enter_data(rows[0]), {"action": "toggle", "query": None})
@@ -190,7 +198,7 @@ class StatusTest(ExtensionFixture, unittest.TestCase):
 
     def test_status_details_list(self):
         self.use(full_status(KeyExpiry="2099-01-01T00:00:00Z"))
-        rows = self.ext.render_status_details("q").result_list
+        rows = content(self.ext.render_status_details("q"))
         got = [(i.get_name(), i._description) for i in rows]
         self.assertEqual(got[0], ("State", "Running"))
         self.assertEqual(got[1], ("This device", "me · 100.0.0.1"))
@@ -211,7 +219,7 @@ class StatusTest(ExtensionFixture, unittest.TestCase):
         raw = json.loads(full_status("NeedsLogin"))
         raw["AuthURL"] = "https://login.example/abc"
         self.use(json.dumps(raw))
-        state = self.ext.render_status_details(None).result_list[0]
+        state = content(self.ext.render_status_details(None))[0]
         self.assertEqual(state._description, "Needs login · Enter to copy login URL")
         self.assertIsInstance(state._on_enter, main.CopyToClipboardAction)
 
@@ -220,6 +228,88 @@ class StatusTest(ExtensionFixture, unittest.TestCase):
         names = [i.get_name() for i in self.ext.render_status_details(None).result_list]
         self.assertIn("Status", names)
         self.assertNotIn("State", names)
+
+
+@unittest.skipIf(main is None, "ulauncher not installed")
+class DnsTest(ExtensionFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.ext._status_json = lambda: full_status()
+        self.ext.invalidate_cache()
+
+    def resolvers(self, *addrs):
+        self.ext._dns_status_json = lambda: json.dumps({"Resolvers": [{"Addr": a} for a in addrs]})
+
+    def details(self):
+        return {i.get_name(): i for i in self.ext.render_status_details("q").result_list}
+
+    def test_status_details_has_dns_servers_row_after_this_device(self):
+        self.resolvers("100.100.100.100", "1.1.1.1")
+        rows = self.ext.render_status_details("q").result_list
+        names = [i.get_name() for i in rows]
+        self.assertEqual(names.index("DNS servers"), names.index("This device") + 1)
+        row = self.details()["DNS servers"]
+        self.assertEqual(row._description, "2 resolvers · Enter to view")
+        self.assertEqual(enter_data(row), {"action": "show_dns", "query": "q"})
+
+    def test_single_resolver_wording(self):
+        self.resolvers("1.1.1.1")
+        self.assertEqual(self.details()["DNS servers"]._description, "1 resolver · Enter to view")
+
+    def test_no_resolvers_row_goes_back(self):
+        self.resolvers()
+        row = self.details()["DNS servers"]
+        self.assertEqual(row._description, "No resolvers")
+        self.assertEqual(enter_data(row), {"action": "back", "query": "q"})
+
+    def test_dns_picker_lists_resolvers_and_copies(self):
+        self.resolvers("100.100.100.100", "1.1.1.1")
+        items = content(self.ext.render_dns_picker(None))
+        self.assertEqual([(i.get_name(), i._description) for i in items],
+                         [("100.100.100.100", "Resolver"), ("1.1.1.1", "Resolver")])
+        self.assertIsInstance(items[0]._on_enter, main.CopyToClipboardAction)
+
+    def test_dns_picker_falls_back_to_status_details_when_empty(self):
+        self.resolvers()
+        names = [i.get_name() for i in self.ext.render_dns_picker(None).result_list]
+        self.assertIn("State", names)
+
+
+@unittest.skipIf(main is None, "ulauncher not installed")
+class BackRowTest(ExtensionFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.ext._status_json = lambda: full_status()
+        self.ext._dns_status_json = lambda: json.dumps({"Resolvers": [{"Addr": "1.1.1.1"}]})
+        self.ext._list_accounts = lambda: [
+            {"id": "w", "nickname": "work", "tailnet": "w.ts", "account": "a", "selected": True},
+            {"id": "h", "nickname": "home", "tailnet": "h.ts", "account": "b", "selected": False},
+        ]
+        self.ext.invalidate_cache()
+
+    def first(self, action):
+        return action.result_list[0]
+
+    def test_sub_lists_start_with_back_to_main(self):
+        for render in (self.ext.render_device_picker, self.ext.render_account_picker,
+                       self.ext.render_status_details):
+            with self.subTest(render=render.__name__):
+                row = self.first(render("q"))
+                self.assertEqual(row.get_name(), "← Back")
+                self.assertEqual(row._description, "Back to main list")
+                self.assertEqual(enter_data(row), {"action": "back", "query": "q"})
+
+    def test_dns_back_goes_to_status(self):
+        row = self.first(self.ext.render_dns_picker("q"))
+        self.assertEqual(row.get_name(), "← Back")
+        self.assertEqual(row._description, "Back to Status")
+        self.assertEqual(enter_data(row), {"action": "show_status", "query": "q"})
+
+    def test_back_rows_do_not_shift_content(self):
+        devices = self.ext.render_device_picker(None).result_list
+        self.assertEqual(devices[1].get_name(), "me")
+        accounts = self.ext.render_account_picker(None).result_list
+        self.assertEqual([i.get_name() for i in accounts[1:]], ["✓ work", "home"])
 
 
 if __name__ == "__main__":

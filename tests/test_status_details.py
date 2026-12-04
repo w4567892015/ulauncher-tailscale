@@ -6,6 +6,7 @@ from tailscale_cli import (
     format_key_expiry,
     format_state,
     format_version,
+    parse_dns_resolvers,
     parse_status_details,
 )
 
@@ -98,6 +99,19 @@ class FormatTest(unittest.TestCase):
         self.assertEqual(format_key_expiry(d(day=5), NOW), "Expires in 1 day (2026-12-05)")
         self.assertEqual(format_key_expiry(d(hour=18), NOW), "Expires today (2026-12-04)")
         self.assertEqual(format_key_expiry(d(day=1), NOW), "Expired (2026-12-01)")
+
+
+class ParseDnsResolversTest(unittest.TestCase):
+    def test_resolver_addresses_in_order(self):
+        raw = json.dumps({"Resolvers": [{"Addr": "100.100.100.100"}, {"Addr": "https://dns.example/q"}]})
+        self.assertEqual(parse_dns_resolvers(raw), ["100.100.100.100", "https://dns.example/q"])
+
+    def test_skips_bad_entries_and_garbage(self):
+        raw = json.dumps({"Resolvers": [{"Addr": ""}, "x", {"Addr": "1.1.1.1"}]})
+        self.assertEqual(parse_dns_resolvers(raw), ["1.1.1.1"])
+        for bad in ("", "nope", "null", json.dumps({"Resolvers": None})):
+            with self.subTest(bad=bad):
+                self.assertEqual(parse_dns_resolvers(bad), [])
 
 
 if __name__ == "__main__":

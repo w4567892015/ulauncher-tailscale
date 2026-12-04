@@ -121,6 +121,21 @@ def parse_status_details(raw: str) -> Optional[TailscaleStatus]:
     }
 
 
+def parse_dns_resolvers(raw: str) -> List[str]:
+    """Resolver addresses from `tailscale dns status --json`; [] if unreadable."""
+    try:
+        status = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    if not isinstance(status, dict):
+        return []
+    return [
+        r["Addr"]
+        for r in (status.get("Resolvers") or [])
+        if isinstance(r, dict) and isinstance(r.get("Addr"), str) and r["Addr"]
+    ]
+
+
 def format_state(state: str) -> str:
     return STATE_LABELS.get(state, state)
 

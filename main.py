@@ -19,6 +19,7 @@ from tailscale_cli import (
     parse_accounts,
     parse_status,
     parse_status_details,
+    parse_dns_resolvers,
     format_key_expiry,
     format_state,
     format_version,
@@ -45,6 +46,19 @@ class TailscaleExtension(Extension):
         try:
             result = subprocess.run(
                 ["tailscale", "status", "--json"],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=15,
+            )
+        except (subprocess.SubprocessError, OSError):
+            return ""
+        return result.stdout
+
+    def _dns_status_json(self) -> str:
+        try:
+            result = subprocess.run(
+                ["tailscale", "dns", "status", "--json"],
                 capture_output=True,
                 text=True,
                 check=True,
@@ -132,12 +146,21 @@ class TailscaleExtension(Extension):
         error = self.run_cli(["tailscale", "switch", account_id])
         return self._after_cli(query, error, expect_online=True)
 
+    def _back_item(self, query: str | None, to_status: bool = False) -> ExtensionResultItem:
+        data = {"action": "show_status" if to_status else "back", "query": query}
+        return ExtensionResultItem(
+            icon="images/tailscale.png",
+            name="← Back",
+            description="Back to Status" if to_status else "Back to main list",
+            on_enter=ExtensionCustomAction(data, True),
+        )
+
     def render_account_picker(self, query: str | None):
         accounts = self.list_accounts()
         if not switch_targets(accounts):
             return self.render(query)
 
-        items = []
+        items = [self._back_item(query)]
         for acc in accounts:
             if acc["selected"]:
                 name = f"✓ {account_label(acc)}"
@@ -183,7 +206,7 @@ class TailscaleExtension(Extension):
             parts.append(f"⚠ {issues} issue{'s' if issues != 1 else ''}")
         parts.append("Enter for details")
         return ExtensionResultItem(
-            icon=f"images/{'online' if self.online else 'offline'}.png",
+            icon="images/tailscale.png",
             name="Status",
             description=" · ".join(parts),
             on_enter=ExtensionCustomAction({"action": "show_status", "query": query}, True),
@@ -212,15 +235,29 @@ class TailscaleExtension(Extension):
             return ExtensionResultItem(icon=icon, name=name, description=description, on_enter=on_enter)
 
         state = format_state(details["state"]) or ("Online" if self.online else "Offline")
+        items = [self._back_item(query)]
         if details["auth_url"]:
-            items = [row("State", f"{state} · Enter to copy login URL", CopyToClipboardAction(details["auth_url"]))]
+            items += [row("State", f"{state} · Enter to copy login URL", CopyToClipboardAction(details["auth_url"]))]
         else:
-            items = [row("State", state)]
+            items.append(row("State", state))
 
         device = " · ".join(p for p in (details["hostname"], details["ipv4"]) if p)
         items.append(
             row("This device", device, CopyToClipboardAction(details["ipv4"]) if details["ipv4"] else back)
         )
+
+        resolvers = parse_dns_resolvers(self._dns_status_json())
+        if resolvers:
+            count = f"{len(resolvers)} resolver{'s' if len(resolvers) != 1 else ''}"
+            items.append(
+                row(
+                    "DNS servers",
+                    f"{count} · Enter to view",
+                    ExtensionCustomAction({"action": "show_dns", "query": query}, True),
+                )
+            )
+        else:
+            items.append(row("DNS servers", "No resolvers"))
 
         if details["health"]:
             items += [row("⚠ Health", issue, icon="images/offline.png") for issue in details["health"]]
@@ -235,6 +272,23 @@ class TailscaleExtension(Extension):
             items.append(row("Exit node", f"Using {details['exit_node']}"))
 
         return RenderResultListAction(items)
+
+    def render_dns_picker(self, query: str | None):
+        resolvers = parse_dns_resolvers(self._dns_status_json())
+        if not resolvers:
+            return self.render_status_details(query)
+        return RenderResultListAction(
+            [self._back_item(query, to_status=True)]
+            + [
+                ExtensionResultItem(
+                    icon="images/tailscale.png",
+                    name=addr,
+                    description="Resolver",
+                    on_enter=CopyToClipboardAction(addr),
+                )
+                for addr in resolvers
+            ]
+        )
 
     def _devices_item(
         self, nodes: List[TailscaleNode], query: str | None
@@ -256,7 +310,8 @@ class TailscaleExtension(Extension):
             return self.render(query)
         # Every node is listed (no limit): the picker can't be filtered by typing
         return RenderResultListAction(
-            [
+            [self._back_item(query)]
+            + [
                 ExtensionResultItem(
                     icon="images/tailscale.png",
                     name=f"{node['hostname']}{'' if node['online'] else ' (offline)'}",
@@ -345,6 +400,8 @@ class ItemEnterEventListener(EventListener):
             return self.extension.render_device_picker(data.get("query"))
         if action == "show_status":
             return self.extension.render_status_details(data.get("query"))
+        if action == "show_dns":
+            return self.extension.render_dns_picker(data.get("query"))
         if action == "back":
             return self.extension.render(data.get("query"))
 
