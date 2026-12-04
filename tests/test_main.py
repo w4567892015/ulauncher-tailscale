@@ -297,6 +297,7 @@ class BackRowTest(ExtensionFixture, unittest.TestCase):
                 row = self.first(render("q"))
                 self.assertEqual(row.get_name(), "← Back")
                 self.assertEqual(row._description, "Back to main list")
+                self.assertEqual(row._icon, "images/back.png")
                 self.assertEqual(enter_data(row), {"action": "back", "query": "q"})
 
     def test_dns_back_goes_to_status(self):

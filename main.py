@@ -149,7 +149,7 @@ class TailscaleExtension(Extension):
     def _back_item(self, query: str | None, to_status: bool = False) -> ExtensionResultItem:
         data = {"action": "show_status" if to_status else "back", "query": query}
         return ExtensionResultItem(
-            icon="images/tailscale.png",
+            icon="images/back.png",
             name="← Back",
             description="Back to Status" if to_status else "Back to main list",
             on_enter=ExtensionCustomAction(data, True),
