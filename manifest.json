@@ -2,7 +2,7 @@
     "required_api_version": "2",
     "name": "Tailscale",
     "description": "A ULauncher extension that lightly wraps Tailscale to expose node IPs and turning Tailscale on/off",
-    "developer_name": "Willow (GHOST)",
+    "developer_name": "Richy",
     "icon": "images/tailscale.png",
     "options": {
         "query_debounce": 0.1
