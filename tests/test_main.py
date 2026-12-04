@@ -45,8 +45,8 @@ class CacheAfterCliTest(ExtensionFixture, unittest.TestCase):
         )
         with mock.patch.object(main.time, "sleep"):
             action = self.ext.handle_switch_action("p1", None)
-        names = [item.get_name() for item in action.result_list]
-        self.assertIn("nas", names)
+        devices = [i for i in action.result_list if i.get_name() == "Devices"]
+        self.assertEqual(devices[0]._description, "2 devices · 2 online · Enter to browse")
         self.assertTrue(self.ext.online)
 
     def test_poll_gives_up_after_deadline(self):
@@ -101,6 +101,46 @@ class AccountPickerTest(ExtensionFixture, unittest.TestCase):
         self.accounts(account("w", True, "work"))
         names = [i.get_name() for i in self.ext.render_account_picker(None).result_list]
         self.assertIn("Status", names)
+
+
+@unittest.skipIf(main is None, "ulauncher not installed")
+class DevicesTest(ExtensionFixture, unittest.TestCase):
+    def nodes(self, json_status):
+        self.ext._status_json = lambda: json_status
+        self.ext.invalidate_cache()
+
+    def names(self, action):
+        return [i.get_name() for i in action.result_list]
+
+    def test_root_collapses_nodes_into_devices_row(self):
+        self.nodes(status(True, ["nas", "pi"]))
+        items = self.ext.render(None).result_list
+        self.assertEqual([i.get_name() for i in items], ["Status", "Devices"])
+        self.assertEqual(items[1]._description, "3 devices · 3 online · Enter to browse")
+        self.assertEqual(enter_data(items[1]), {"action": "pick_device", "query": None})
+
+    def test_query_matches_devices_row_not_individual_nodes(self):
+        self.nodes(status(True, ["nas"]))
+        self.assertEqual(self.names(self.ext.render("dev")), ["Devices"])
+        self.assertNotIn("nas", self.names(self.ext.render("nas")))
+
+    def test_devices_row_hidden_without_nodes(self):
+        self.nodes("")
+        self.assertNotIn("Devices", self.names(self.ext.render(None)))
+
+    def test_device_picker_lists_every_node_ignoring_limit(self):
+        self.ext.preferences = {"limit": "1"}
+        raw = json.loads(status(False, ["nas", "pi"]))
+        raw["Peer"]["pi"]["Online"] = False
+        self.nodes(json.dumps(raw))
+        items = self.ext.render_device_picker(None).result_list
+        self.assertEqual([i.get_name() for i in items], ["me (offline)", "nas", "pi (offline)"])
+        self.assertEqual(items[1]._description, "100.1.1.1")
+        self.assertIsInstance(items[1]._on_enter, main.CopyToClipboardAction)
+
+    def test_device_picker_falls_back_to_main_list_without_nodes(self):
+        self.nodes("")
+        self.assertIn("Status", self.names(self.ext.render_device_picker(None)))
 
 
 if __name__ == "__main__":

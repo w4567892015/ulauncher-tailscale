@@ -162,6 +162,37 @@ class TailscaleExtension(Extension):
             keyword="account",
         )
 
+    def _devices_item(
+        self, nodes: List[TailscaleNode], query: str | None
+    ) -> ExtensionResultItem | None:
+        if not nodes:
+            return None
+        online = sum(1 for node in nodes if node["online"])
+        return ExtensionResultItem(
+            icon="images/tailscale.png",
+            name="Devices",
+            description=f"{len(nodes)} devices · {online} online · Enter to browse",
+            on_enter=ExtensionCustomAction({"action": "pick_device", "query": query}, True),
+            keyword="devices",
+        )
+
+    def render_device_picker(self, query: str | None):
+        nodes = self.list_nodes()
+        if not nodes:
+            return self.render(query)
+        # Every node is listed (no limit): the picker can't be filtered by typing
+        return RenderResultListAction(
+            [
+                ExtensionResultItem(
+                    icon="images/tailscale.png",
+                    name=f"{node['hostname']}{'' if node['online'] else ' (offline)'}",
+                    description=node["ipv4"],
+                    on_enter=CopyToClipboardAction(node["ipv4"]),
+                )
+                for node in nodes
+            ]
+        )
+
     def check_online(self) -> None:
         _, self.online = parse_status(self._status_json())
 
@@ -182,6 +213,7 @@ class TailscaleExtension(Extension):
 
         nodes = self.list_nodes()
         account_item = self._account_item(query)
+        devices_item = self._devices_item(nodes, query)
 
         all = [
             ExtensionResultItem(
@@ -193,16 +225,7 @@ class TailscaleExtension(Extension):
                 ),
                 keyword="status",
             )
-        ] + ([account_item] if account_item else []) + [
-            ExtensionResultItem(
-                icon="images/tailscale.png",
-                name=f"{node['hostname']}{'' if node['online'] else ' (offline)'}",
-                description=node["ipv4"],
-                on_enter=CopyToClipboardAction(node["ipv4"]),
-                keyword=node["hostname"],
-            )
-            for node in nodes
-        ]
+        ] + [item for item in (account_item, devices_item) if item]
 
         if not query:
             return RenderResultListAction(all[:limit])
@@ -245,6 +268,8 @@ class ItemEnterEventListener(EventListener):
             return self.extension.handle_switch_action(data["id"], data.get("query"))
         if action == "pick_account":
             return self.extension.render_account_picker(data.get("query"))
+        if action == "pick_device":
+            return self.extension.render_device_picker(data.get("query"))
         if action == "back":
             return self.extension.render(data.get("query"))
 
