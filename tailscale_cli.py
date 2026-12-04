@@ -1,6 +1,7 @@
 """Pure helpers for the Tailscale CLI output. Must not import ulauncher."""
 
 import json
+from datetime import datetime
 from typing import Any, List, Optional, Tuple, TypedDict
 
 PERMISSION_HINT = " — try: sudo tailscale set --operator=$USER"
@@ -53,6 +54,98 @@ def parse_status(raw: str) -> Tuple[List[TailscaleNode], bool]:
         if node is not None:
             nodes.append(node)
     return nodes, me["online"]
+
+
+class TailscaleStatus(TypedDict):
+    state: str
+    auth_url: str
+    hostname: str
+    ipv4: str
+    health: List[str]
+    version: str
+    latest_version: str
+    running_latest: Optional[bool]
+    urgent_update: bool
+    key_expiry: Optional[datetime]
+    exit_node: str
+
+
+STATE_LABELS = {
+    "NoState": "Not started",
+    "NeedsLogin": "Needs login",
+    "NeedsMachineAuth": "Needs machine approval",
+    "Stopped": "Stopped",
+    "Starting": "Starting",
+    "Running": "Running",
+}
+
+
+def _parse_time(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def parse_status_details(raw: str) -> Optional[TailscaleStatus]:
+    """Details for the Status sub-list from `tailscale status --json`; None if unreadable."""
+    try:
+        status = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(status, dict):
+        return None
+
+    me = status.get("Self") if isinstance(status.get("Self"), dict) else {}
+    node = _to_node(me) or {"hostname": "", "ipv4": ""}
+    client = status.get("ClientVersion") if isinstance(status.get("ClientVersion"), dict) else None
+    peers = status.get("Peer") or {}
+    exit_peer = next(
+        (p for p in peers.values() if isinstance(p, dict) and p.get("ExitNode")), None
+    )
+
+    return {
+        "state": status.get("BackendState") or "",
+        "auth_url": status.get("AuthURL") or "",
+        "hostname": node["hostname"],
+        "ipv4": node["ipv4"],
+        "health": [h for h in (status.get("Health") or []) if isinstance(h, str)],
+        "version": (status.get("Version") or "").split("-")[0],
+        "latest_version": (client or {}).get("LatestVersion") or "",
+        "running_latest": bool(client.get("RunningLatest")) if client is not None else None,
+        "urgent_update": bool((client or {}).get("UrgentSecurityUpdate")),
+        "key_expiry": _parse_time(me.get("KeyExpiry")),
+        "exit_node": (exit_peer or {}).get("HostName") or "",
+    }
+
+
+def format_state(state: str) -> str:
+    return STATE_LABELS.get(state, state)
+
+
+def format_version(details: Any) -> str:
+    version = details["version"]
+    if details["running_latest"] is None:
+        return version
+    if details["running_latest"]:
+        return f"{version} (up to date)"
+    latest = details["latest_version"]
+    text = f"{version} → {latest} available" if latest else f"{version} (update available)"
+    if details["urgent_update"]:
+        text += " (security update)"
+    return text
+
+
+def format_key_expiry(expiry: datetime, now: datetime) -> str:
+    date = expiry.strftime("%Y-%m-%d")
+    if expiry <= now:
+        return f"Expired ({date})"
+    days = (expiry.date() - now.date()).days
+    if days == 0:
+        return f"Expires today ({date})"
+    return f"Expires in {days} day{'s' if days != 1 else ''} ({date})"
 
 
 def parse_accounts(raw: str) -> List[TailscaleAccount]:

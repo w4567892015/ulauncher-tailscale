@@ -1,5 +1,6 @@
 import subprocess
 import time
+from datetime import datetime, timezone
 from typing import List
 from ulauncher.api.client.Extension import Extension
 from ulauncher.api.client.EventListener import EventListener
@@ -17,6 +18,11 @@ from tailscale_cli import (
     cli_error_message,
     parse_accounts,
     parse_status,
+    parse_status_details,
+    format_key_expiry,
+    format_state,
+    format_version,
+    TailscaleStatus,
     selected_account,
     switch_targets,
 )
@@ -29,6 +35,7 @@ class TailscaleExtension(Extension):
         self.subscribe(ItemEnterEvent, ItemEnterEventListener(self))
         self._cache_nodes: List[TailscaleNode] = []
         self._cache_accounts: List[TailscaleAccount] = []
+        self._cache_details: TailscaleStatus | None = None
         self._cache_timestamp: float = 0
         self._cache_duration: int = 10
         self.online = False
@@ -49,7 +56,9 @@ class TailscaleExtension(Extension):
 
     def _list_nodes(self) -> List[TailscaleNode]:
         # Demo data: replace the body with fixed nodes when taking screenshots
-        nodes, self.online = parse_status(self._status_json())
+        raw = self._status_json()
+        nodes, self.online = parse_status(raw)
+        self._cache_details = parse_status_details(raw)
         return nodes
 
     def list_nodes(self) -> List[TailscaleNode]:
@@ -162,6 +171,71 @@ class TailscaleExtension(Extension):
             keyword="account",
         )
 
+    def _status_item(self, query: str | None) -> ExtensionResultItem:
+        details = self._cache_details
+        parts = []
+        if details and details["state"]:
+            parts.append(format_state(details["state"]))
+        else:
+            parts.append("Online" if self.online else "Offline")
+        issues = len(details["health"]) if details else 0
+        if issues:
+            parts.append(f"⚠ {issues} issue{'s' if issues != 1 else ''}")
+        parts.append("Enter for details")
+        return ExtensionResultItem(
+            icon=f"images/{'online' if self.online else 'offline'}.png",
+            name="Status",
+            description=" · ".join(parts),
+            on_enter=ExtensionCustomAction({"action": "show_status", "query": query}, True),
+            keyword="status",
+        )
+
+    def _toggle_item(self, query: str | None) -> ExtensionResultItem:
+        name = "Disconnect" if self.online else "Connect"
+        return ExtensionResultItem(
+            icon=f"images/{'offline' if self.online else 'online'}.png",
+            name=name,
+            description=f"Turn Tailscale {'off' if self.online else 'on'}",
+            on_enter=ExtensionCustomAction({"action": "toggle", "query": query}, True),
+            keyword=name.lower(),
+        )
+
+    def render_status_details(self, query: str | None):
+        self.list_nodes()
+        details = self._cache_details
+        if details is None:
+            return self.render(query)
+
+        back = ExtensionCustomAction({"action": "back", "query": query}, True)
+
+        def row(name: str, description: str, on_enter=back, icon="images/tailscale.png"):
+            return ExtensionResultItem(icon=icon, name=name, description=description, on_enter=on_enter)
+
+        state = format_state(details["state"]) or ("Online" if self.online else "Offline")
+        if details["auth_url"]:
+            items = [row("State", f"{state} · Enter to copy login URL", CopyToClipboardAction(details["auth_url"]))]
+        else:
+            items = [row("State", state)]
+
+        device = " · ".join(p for p in (details["hostname"], details["ipv4"]) if p)
+        items.append(
+            row("This device", device, CopyToClipboardAction(details["ipv4"]) if details["ipv4"] else back)
+        )
+
+        if details["health"]:
+            items += [row("⚠ Health", issue, icon="images/offline.png") for issue in details["health"]]
+        else:
+            items.append(row("Health", "No issues"))
+
+        if details["version"]:
+            items.append(row("Version", format_version(details)))
+        if details["key_expiry"]:
+            items.append(row("Key expiry", format_key_expiry(details["key_expiry"], datetime.now(timezone.utc))))
+        if details["exit_node"]:
+            items.append(row("Exit node", f"Using {details['exit_node']}"))
+
+        return RenderResultListAction(items)
+
     def _devices_item(
         self, nodes: List[TailscaleNode], query: str | None
     ) -> ExtensionResultItem | None:
@@ -216,16 +290,15 @@ class TailscaleExtension(Extension):
         devices_item = self._devices_item(nodes, query)
 
         all = [
-            ExtensionResultItem(
-                icon=f"images/{'online' if self.online else 'offline'}.png",
-                name="Status",
-                description=f"You're {'Online' if self.online else 'Offline'}",
-                on_enter=ExtensionCustomAction(
-                    {"action": "toggle", "query": query}, True
-                ),
-                keyword="status",
+            item
+            for item in (
+                self._toggle_item(query),
+                self._status_item(query),
+                account_item,
+                devices_item,
             )
-        ] + [item for item in (account_item, devices_item) if item]
+            if item
+        ]
 
         if not query:
             return RenderResultListAction(all[:limit])
@@ -270,6 +343,8 @@ class ItemEnterEventListener(EventListener):
             return self.extension.render_account_picker(data.get("query"))
         if action == "pick_device":
             return self.extension.render_device_picker(data.get("query"))
+        if action == "show_status":
+            return self.extension.render_status_details(data.get("query"))
         if action == "back":
             return self.extension.render(data.get("query"))
 

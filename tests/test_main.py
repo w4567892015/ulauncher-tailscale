@@ -115,9 +115,9 @@ class DevicesTest(ExtensionFixture, unittest.TestCase):
     def test_root_collapses_nodes_into_devices_row(self):
         self.nodes(status(True, ["nas", "pi"]))
         items = self.ext.render(None).result_list
-        self.assertEqual([i.get_name() for i in items], ["Status", "Devices"])
-        self.assertEqual(items[1]._description, "3 devices · 3 online · Enter to browse")
-        self.assertEqual(enter_data(items[1]), {"action": "pick_device", "query": None})
+        self.assertEqual([i.get_name() for i in items], ["Disconnect", "Status", "Devices"])
+        self.assertEqual(items[2]._description, "3 devices · 3 online · Enter to browse")
+        self.assertEqual(enter_data(items[2]), {"action": "pick_device", "query": None})
 
     def test_query_matches_devices_row_not_individual_nodes(self):
         self.nodes(status(True, ["nas"]))
@@ -141,6 +141,85 @@ class DevicesTest(ExtensionFixture, unittest.TestCase):
     def test_device_picker_falls_back_to_main_list_without_nodes(self):
         self.nodes("")
         self.assertIn("Status", self.names(self.ext.render_device_picker(None)))
+
+
+def full_status(state="Running", health=(), **self_extra):
+    d = json.loads(status(state == "Running", ["nas"]))
+    d.update({"BackendState": state, "Version": "1.106.3-abc", "Health": list(health),
+              "ClientVersion": {"RunningLatest": True}, "AuthURL": ""})
+    d["Self"].update(self_extra)
+    return json.dumps(d)
+
+
+@unittest.skipIf(main is None, "ulauncher not installed")
+class StatusTest(ExtensionFixture, unittest.TestCase):
+    def use(self, raw):
+        self.ext._status_json = lambda: raw
+        self.ext.invalidate_cache()
+
+    def root(self):
+        return {i.get_name(): i for i in self.ext.render(None).result_list}
+
+    def test_root_has_status_and_separate_toggle(self):
+        self.use(full_status())
+        rows = self.ext.render(None).result_list
+        self.assertEqual([i.get_name() for i in rows], ["Disconnect", "Status", "Devices"])
+        self.assertEqual(rows[1]._description, "Running · Enter for details")
+        self.assertEqual(enter_data(rows[1]), {"action": "show_status", "query": None})
+        self.assertEqual(rows[0]._description, "Turn Tailscale off")
+        self.assertEqual(enter_data(rows[0]), {"action": "toggle", "query": None})
+
+    def test_root_order_with_account(self):
+        self.ext._list_accounts = lambda: [
+            {"id": "w", "nickname": "work", "tailnet": "w.ts", "account": "a", "selected": True},
+            {"id": "h", "nickname": "home", "tailnet": "h.ts", "account": "b", "selected": False},
+        ]
+        self.use(full_status())
+        names = [i.get_name() for i in self.ext.render(None).result_list]
+        self.assertEqual(names, ["Disconnect", "Status", "Account: work", "Devices"])
+
+    def test_toggle_row_says_connect_when_stopped(self):
+        self.use(full_status("Stopped"))
+        root = self.root()
+        self.assertEqual(root["Status"]._description, "Stopped · Enter for details")
+        self.assertEqual(root["Connect"]._description, "Turn Tailscale on")
+
+    def test_status_row_warns_about_health_issues(self):
+        self.use(full_status(health=["DNS not working", "Clock skew"]))
+        self.assertEqual(self.root()["Status"]._description, "Running · ⚠ 2 issues · Enter for details")
+
+    def test_status_details_list(self):
+        self.use(full_status(KeyExpiry="2099-01-01T00:00:00Z"))
+        rows = self.ext.render_status_details("q").result_list
+        got = [(i.get_name(), i._description) for i in rows]
+        self.assertEqual(got[0], ("State", "Running"))
+        self.assertEqual(got[1], ("This device", "me · 100.0.0.1"))
+        self.assertIn(("Health", "No issues"), got)
+        self.assertIn(("Version", "1.106.3 (up to date)"), got)
+        self.assertTrue(any(n == "Key expiry" and d.startswith("Expires in") for n, d in got))
+        self.assertNotIn("Exit node", [n for n, _ in got])
+        self.assertIsInstance(rows[1]._on_enter, main.CopyToClipboardAction)
+        self.assertEqual(enter_data(rows[0]), {"action": "back", "query": "q"})
+
+    def test_status_details_one_row_per_health_issue(self):
+        self.use(full_status(health=["DNS not working", "Clock skew"]))
+        got = [(i.get_name(), i._description) for i in self.ext.render_status_details(None).result_list]
+        self.assertIn(("⚠ Health", "DNS not working"), got)
+        self.assertIn(("⚠ Health", "Clock skew"), got)
+
+    def test_needs_login_copies_auth_url(self):
+        raw = json.loads(full_status("NeedsLogin"))
+        raw["AuthURL"] = "https://login.example/abc"
+        self.use(json.dumps(raw))
+        state = self.ext.render_status_details(None).result_list[0]
+        self.assertEqual(state._description, "Needs login · Enter to copy login URL")
+        self.assertIsInstance(state._on_enter, main.CopyToClipboardAction)
+
+    def test_status_details_fall_back_when_status_unreadable(self):
+        self.use("")
+        names = [i.get_name() for i in self.ext.render_status_details(None).result_list]
+        self.assertIn("Status", names)
+        self.assertNotIn("State", names)
 
 
 if __name__ == "__main__":
