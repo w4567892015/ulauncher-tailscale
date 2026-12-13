@@ -1,5 +1,4 @@
 import subprocess
-from html import escape
 import time
 from datetime import datetime, timezone
 from typing import List
@@ -32,15 +31,6 @@ from tailscale_cli import (
 
 
 ADMIN_CONSOLE_URL = "https://login.tailscale.com/admin"
-SHARED_BADGE = '<span foreground="#f59e0b" weight="bold">  SHARED</span>'
-
-
-def device_name(node: TailscaleNode) -> str:
-    offline = "" if node["online"] else " (offline)"
-    if not node["shared"]:
-        return f"{node['hostname']}{offline}"
-    # Ulauncher renders a name containing "<span" as Pango markup
-    return f"{escape(node['hostname'])}{offline}{SHARED_BADGE}"
 
 
 class TailscaleExtension(Extension):
@@ -344,11 +334,9 @@ class TailscaleExtension(Extension):
             + [
                 ExtensionResultItem(
                     icon="images/tailscale.png",
-                    name=device_name(node),
-                    description=node["ipv4"],
+                    name=f"{node['hostname']}{'' if node['online'] else ' (offline)'}",
+                    description=f"{node['ipv4']} · Shared" if node["shared"] else node["ipv4"],
                     on_enter=CopyToClipboardAction(node["ipv4"]),
-                    # Highlighting the query would break the Shared badge's markup
-                    highlightable=not node["shared"],
                 )
                 for node in nodes
             ]
