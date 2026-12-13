@@ -157,8 +157,13 @@ class DevicesTest(ExtensionFixture, unittest.TestCase):
         raw["Peer"]["nas"]["DNSName"] = "nas.tail1.ts.net."
         raw["Peer"]["mac"]["DNSName"] = "mac.tail2.ts.net."
         self.nodes(json.dumps(raw))
+        raw["Peer"]["mac"]["HostName"] = "a&b"
+        self.nodes(json.dumps(raw))
         items = content(self.ext.render_device_picker(None))
-        self.assertEqual([i._description for i in items[1:]], ["100.1.1.1", "100.1.1.1 · Shared"])
+        self.assertEqual(items[1].get_name(), "nas")
+        self.assertEqual(items[2].get_name(), "a&amp;b" + main.SHARED_BADGE)
+        self.assertEqual(items[2]._description, "100.1.1.1")
+        self.assertFalse(items[2]._highlightable)
 
     def test_device_picker_falls_back_to_main_list_without_nodes(self):
         self.nodes("")
