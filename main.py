@@ -10,6 +10,7 @@ from ulauncher.api.shared.action.RenderResultListAction import RenderResultListA
 from ulauncher.api.shared.action.CopyToClipboardAction import CopyToClipboardAction
 from ulauncher.api.shared.action.DoNothingAction import DoNothingAction
 from ulauncher.api.shared.action.ExtensionCustomAction import ExtensionCustomAction
+from ulauncher.api.shared.action.OpenUrlAction import OpenUrlAction
 from fuzzyfinder import fuzzyfinder
 from tailscale_cli import (
     TailscaleAccount,
@@ -27,6 +28,9 @@ from tailscale_cli import (
     selected_account,
     switch_targets,
 )
+
+
+ADMIN_CONSOLE_URL = "https://login.tailscale.com/admin"
 
 
 class TailscaleExtension(Extension):
@@ -201,6 +205,15 @@ class TailscaleExtension(Extension):
             keyword="account",
         )
 
+    def _console_item(self) -> ExtensionResultItem:
+        return ExtensionResultItem(
+            icon="images/tailscale.png",
+            name="Admin console",
+            description="Open the Tailscale admin console in your browser",
+            on_enter=OpenUrlAction(ADMIN_CONSOLE_URL),
+            keyword="console admin web",
+        )
+
     def _status_item(self, query: str | None) -> ExtensionResultItem:
         details = self._cache_details
         parts = []
@@ -358,6 +371,7 @@ class TailscaleExtension(Extension):
                 self._status_item(query),
                 account_item,
                 devices_item,
+                self._console_item(),
             )
             if item
         ]

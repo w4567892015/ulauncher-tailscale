@@ -128,7 +128,7 @@ class DevicesTest(ExtensionFixture, unittest.TestCase):
     def test_root_collapses_nodes_into_devices_row(self):
         self.nodes(status(True, ["nas", "pi"]))
         items = self.ext.render(None).result_list
-        self.assertEqual([i.get_name() for i in items], ["Disconnect", "Status", "Devices"])
+        self.assertEqual([i.get_name() for i in items], ["Disconnect", "Status", "Devices", "Admin console"])
         self.assertEqual(items[2]._description, "3 devices · 3 online · Enter to browse")
         self.assertEqual(enter_data(items[2]), {"action": "pick_device", "query": None})
 
@@ -176,7 +176,7 @@ class StatusTest(ExtensionFixture, unittest.TestCase):
     def test_root_has_status_and_separate_toggle(self):
         self.use(full_status())
         rows = self.ext.render(None).result_list
-        self.assertEqual([i.get_name() for i in rows], ["Disconnect", "Status", "Devices"])
+        self.assertEqual([i.get_name() for i in rows], ["Disconnect", "Status", "Devices", "Admin console"])
         self.assertEqual(rows[1]._description, "Running · Enter for details")
         self.assertEqual(rows[1]._icon, "images/tailscale.png")
         self.assertEqual(enter_data(rows[1]), {"action": "show_status", "query": None})
@@ -190,7 +190,13 @@ class StatusTest(ExtensionFixture, unittest.TestCase):
         ]
         self.use(full_status())
         names = [i.get_name() for i in self.ext.render(None).result_list]
-        self.assertEqual(names, ["Disconnect", "Status", "Account: work", "Devices"])
+        self.assertEqual(names, ["Disconnect", "Status", "Account: work", "Devices", "Admin console"])
+
+    def test_console_row_opens_admin_console(self):
+        self.use(full_status())
+        row = self.root()["Admin console"]
+        self.assertEqual(row._on_enter.url, "https://login.tailscale.com/admin")
+        self.assertEqual([i.get_name() for i in self.ext.render("console").result_list], ["Admin console"])
 
     def test_toggle_row_says_connect_when_stopped(self):
         self.use(full_status("Stopped"))
