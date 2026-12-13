@@ -84,15 +84,32 @@ class ParseStatusTest(unittest.TestCase):
         nodes, online = parse_status(raw)
         self.assertTrue(online)
         self.assertEqual(nodes, [
-            {"hostname": "me", "ipv4": "100.0.0.1", "online": True},
-            {"hostname": "nas", "ipv4": "100.1.1.1", "online": False},
+            {"hostname": "me", "ipv4": "100.0.0.1", "online": True, "shared": False},
+            {"hostname": "nas", "ipv4": "100.1.1.1", "online": False, "shared": False},
         ])
 
     def test_stopped_backend_with_null_peers_and_ips(self):
         raw = json.dumps({"Self": self.node("me", None, False), "Peer": None})
         nodes, online = parse_status(raw)
         self.assertFalse(online)
-        self.assertEqual(nodes, [{"hostname": "me", "ipv4": "", "online": False}])
+        self.assertEqual(nodes, [{"hostname": "me", "ipv4": "", "online": False, "shared": False}])
+
+    def test_peer_from_other_tailnet_is_shared(self):
+        mine = dict(self.node("nas", ["100.1.1.1"]), DNSName="nas.tail1.ts.net.")
+        other = dict(self.node("mac", ["100.2.2.2"]), DNSName="mac.tail2.ts.net.")
+        raw = json.dumps({
+            "Self": dict(self.node("me", ["100.0.0.1"]), DNSName="me.tail1.ts.net."),
+            "Peer": {"a": mine, "b": other},
+            "CurrentTailnet": {"MagicDNSSuffix": "tail1.ts.net"},
+        })
+        nodes, _ = parse_status(raw)
+        self.assertEqual([n["shared"] for n in nodes], [False, False, True])
+
+    def test_not_shared_without_dns_suffix(self):
+        peer = dict(self.node("mac", ["100.2.2.2"]), DNSName="mac.tail2.ts.net.")
+        raw = json.dumps({"Self": self.node("me", ["100.0.0.1"]), "Peer": {"b": peer}})
+        nodes, _ = parse_status(raw)
+        self.assertFalse(nodes[1]["shared"])
 
     def test_garbage(self):
         for raw in ("not json", "null", "{}"):

@@ -335,7 +335,7 @@ class TailscaleExtension(Extension):
                 ExtensionResultItem(
                     icon="images/tailscale.png",
                     name=f"{node['hostname']}{'' if node['online'] else ' (offline)'}",
-                    description=node["ipv4"],
+                    description=f"{node['ipv4']} · Shared" if node["shared"] else node["ipv4"],
                     on_enter=CopyToClipboardAction(node["ipv4"]),
                 )
                 for node in nodes

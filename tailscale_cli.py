@@ -11,6 +11,7 @@ class TailscaleNode(TypedDict):
     hostname: str
     ipv4: str
     online: bool
+    shared: bool
 
 
 class TailscaleAccount(TypedDict):
@@ -21,7 +22,15 @@ class TailscaleAccount(TypedDict):
     selected: bool
 
 
-def _to_node(node: Any) -> Optional[TailscaleNode]:
+def _is_shared(node: dict, dns_suffix: str) -> bool:
+    """A device shared in from another tailnet has a MagicDNS name outside ours."""
+    dns_name = (node.get("DNSName") or "").rstrip(".")
+    if not dns_suffix or not dns_name:
+        return False
+    return not dns_name.endswith("." + dns_suffix.rstrip("."))
+
+
+def _to_node(node: Any, dns_suffix: str = "") -> Optional[TailscaleNode]:
     if not isinstance(node, dict):
         return None
     ips = node.get("TailscaleIPs") or []
@@ -29,6 +38,7 @@ def _to_node(node: Any) -> Optional[TailscaleNode]:
         "hostname": node.get("HostName") or "",
         "ipv4": next((ip for ip in ips if "." in ip), ""),
         "online": bool(node.get("Online")),
+        "shared": _is_shared(node, dns_suffix),
     }
 
 
@@ -48,9 +58,12 @@ def parse_status(raw: str) -> Tuple[List[TailscaleNode], bool]:
     if me is None:
         return [], False
 
+    tailnet = status.get("CurrentTailnet")
+    dns_suffix = (tailnet.get("MagicDNSSuffix") or "") if isinstance(tailnet, dict) else ""
+
     nodes = [me]
     for peer in (status.get("Peer") or {}).values():
-        node = _to_node(peer)
+        node = _to_node(peer, dns_suffix)
         if node is not None:
             nodes.append(node)
     return nodes, me["online"]

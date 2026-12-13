@@ -151,6 +151,15 @@ class DevicesTest(ExtensionFixture, unittest.TestCase):
         self.assertEqual(items[1]._description, "100.1.1.1")
         self.assertIsInstance(items[1]._on_enter, main.CopyToClipboardAction)
 
+    def test_device_picker_marks_shared_devices(self):
+        raw = json.loads(status(True, ["nas", "mac"]))
+        raw["CurrentTailnet"] = {"MagicDNSSuffix": "tail1.ts.net"}
+        raw["Peer"]["nas"]["DNSName"] = "nas.tail1.ts.net."
+        raw["Peer"]["mac"]["DNSName"] = "mac.tail2.ts.net."
+        self.nodes(json.dumps(raw))
+        items = content(self.ext.render_device_picker(None))
+        self.assertEqual([i._description for i in items[1:]], ["100.1.1.1", "100.1.1.1 · Shared"])
+
     def test_device_picker_falls_back_to_main_list_without_nodes(self):
         self.nodes("")
         self.assertIn("Status", self.names(self.ext.render_device_picker(None)))
