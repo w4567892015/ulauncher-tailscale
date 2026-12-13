@@ -96,6 +96,12 @@ class AccountPickerTest(ExtensionFixture, unittest.TestCase):
         self.assertEqual(row._description, "work.ts · Enter to choose account")
         self.assertEqual(enter_data(row)["action"], "pick_account")
 
+    def test_account_row_shown_with_single_account(self):
+        self.accounts(account("w", True, "work"))
+        row = self.account_row()
+        self.assertEqual(row.get_name(), "Account: work")
+        self.assertEqual(row._description, "work.ts")
+
     def test_picker_lists_all_accounts_with_current_marked(self):
         self.accounts(account("w", True, "work"), account("h", False, "home"))
         items = content(self.ext.render_account_picker("q"))

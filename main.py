@@ -183,14 +183,21 @@ class TailscaleExtension(Extension):
     def _account_item(self, query: str | None) -> ExtensionResultItem | None:
         accounts = self.list_accounts()
         current = selected_account(accounts)
-        if current is None or not switch_targets(accounts):
+        if current is None:
             return None
+
+        if switch_targets(accounts):
+            description = f"{current['tailnet']} · Enter to choose account"
+            on_enter = ExtensionCustomAction({"action": "pick_account", "query": query}, True)
+        else:
+            description = current["tailnet"]
+            on_enter = DoNothingAction()
 
         return ExtensionResultItem(
             icon="images/tailscale.png",
             name=f"Account: {account_label(current)}",
-            description=f"{current['tailnet']} · Enter to choose account",
-            on_enter=ExtensionCustomAction({"action": "pick_account", "query": query}, True),
+            description=description,
+            on_enter=on_enter,
             keyword="account",
         )
 
